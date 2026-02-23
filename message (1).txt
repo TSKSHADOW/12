@@ -1,0 +1,595 @@
+--[[
+╔══════════════════════════════════════════╗
+║         DASH SYSTEM V5 (RAGE EDITION)    ║
+║         Made for Gothbreach              ║
+╚══════════════════════════════════════════╝
+]]
+
+-- Сервисы
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LogService = game:GetService("LogService")
+local CoreGui = game:GetService("CoreGui")
+local Stats = game:GetService("Stats")
+
+-- ========== ЖЁСТКИЙ ОБХОД (HARDCORE BYPASS) ==========
+local function hardcoreBypass()
+    -- 1. Уничтожаем все скрипты античита
+    pcall(function()
+        for _, obj in pairs(workspace:GetDescendants()) do
+            if obj:IsA("Script") or obj:IsA("LocalScript") or obj:IsA("ModuleScript") then
+                local name = obj.Name:lower()
+                if name:find("ant") or name:find("cheat") or name:find("detect") or name:find("report") or name:find("log") or name:find("admin") then
+                    obj:Destroy()
+                end
+            end
+        end
+    end)
+
+    -- 2. Перехватываем и блокируем RemoteEvents, которые отправляют данные об игроке
+    pcall(function()
+        for _, v in pairs(ReplicatedStorage:GetDescendants()) do
+            if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("Un replicatedStorage") then
+                local name = v.Name:lower()
+                if name:find("report") or name:find("anticheat") or name:find("detect") or name:find("telemetry") then
+                    v:Destroy()
+                end
+            end
+        end
+    end)
+
+    -- 3. Отключаем логи (чтобы не писали в консоль)
+    pcall(function()
+        LogService:SetConsoleOutput(false)
+    end)
+
+    -- 4. Чистим глобальное окружение от функций античита
+    pcall(function()
+        for _, f in pairs(getgc(true)) do
+            if type(f) == "function" then
+                local ok, info = pcall(debug.getinfo, f)
+                if ok and info then
+                    local src = info.source or ""
+                    if src:find("AntiCheat") or src:find("AC") or src:find("Report") then
+                        debug.setupvalue(f, 1, nil) -- обнуляем upvalue
+                    end
+                end
+            end
+        end
+    end)
+
+    -- 5. Подменяем функцию warn (многие античиты используют её для логов)
+    local oldWarn = warn
+    warn = function(...) 
+        local msg = tostring(...)
+        if msg:find("cheat") or msg:find("hack") or msg:find("exploit") then
+            return -- блокируем сообщения об читах
+        end
+        return oldWarn(...)
+    end
+
+    -- 6. Отключаем отчёт об ошибках
+    pcall(function()
+        game:GetService("ScriptContext").Error:Connect(function() end)
+    end)
+
+    -- 7. Удаляем все гуи, которые могут быть античитами
+    pcall(function()
+        for _, gui in pairs(CoreGui:GetChildren()) do
+            if gui.Name:lower():find("anticheat") or gui.Name:lower():find("report") then
+                gui:Destroy()
+            end
+        end
+    end)
+
+    -- 8. Блокируем отправку статистики
+    pcall(function()
+        Stats:SetPerformanceStatsEnabled(false)
+    end)
+
+    print("[RAGE] Жёсткий обход активирован")
+end
+
+-- Запускаем обход и повторяем каждые 10 секунд
+hardcoreBypass()
+spawn(function()
+    while true do
+        task.wait(10)
+        hardcoreBypass()
+    end
+end)
+
+-- ========== ОСНОВНЫЕ ПЕРЕМЕННЫЕ ==========
+local dashEnabled = false
+local dashDistance = 30
+local dashSpeed = 20
+local isDashing = false
+local lastPosition = nil
+local dashSpeedCurrent = 0
+local dashStartTime = nil
+local dashStartPos = nil
+local hudVisible = true
+local settingsExpanded = false
+
+-- Цвета
+local purpleColor = Color3.fromRGB(180, 0, 255)
+local darkPurple = Color3.fromRGB(80, 0, 120)
+local bgColor = Color3.fromRGB(10, 10, 15)
+
+-- Конвертация
+local function mphToStudsPerSecond(mph)
+    return mph * 0.447 / 0.28
+end
+
+-- ========== ФУНКЦИИ ДЛЯ ЗВЁЗД ==========
+local function createStar(position, size, color, withLight)
+    local star = Instance.new("Part")
+    star.Size = Vector3.new(size, size, size)
+    star.Position = position
+    star.Anchored = true
+    star.CanCollide = false
+    star.Transparency = 0.2
+    star.BrickColor = BrickColor.new("Bright violet")
+    star.Material = Enum.Material.Neon
+    star.Color = color or purpleColor
+    star.Parent = workspace
+
+    -- Звезда через Mesh (настоящая звезда, а не круг)
+    local mesh = Instance.new("SpecialMesh")
+    mesh.MeshType = Enum.MeshType.FileMesh
+    mesh.MeshId = "rbxassetid://3270017" -- Звезда
+    mesh.Scale = Vector3.new(1, 1, 1)
+    mesh.Parent = star
+
+    -- Добавляем свет, чтобы звезда сияла
+    if withLight then
+        local light = Instance.new("PointLight")
+        light.Color = color or purpleColor
+        light.Range = size * 5
+        light.Brightness = 2
+        light.Parent = star
+    end
+
+    return star
+end
+
+local function createStarBurst(position, count)
+    for i = 1, count do
+        local angle = math.random() * 2 * math.pi
+        local radius = math.random(3, 8)
+        local height = math.random(-3, 3)
+        local offset = Vector3.new(
+            math.cos(angle) * radius,
+            height,
+            math.sin(angle) * radius
+        )
+        
+        local star = createStar(position + offset, 0.3 + math.random()*0.3, purpleColor, false)
+        
+        -- Анимация разлёта
+        local tween = TweenService:Create(star, TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Transparency = 1,
+            Size = Vector3.new(0.1, 0.1, 0.1)
+        })
+        tween:Play()
+        
+        game:GetService("Debris"):AddItem(star, 0.6)
+    end
+end
+
+-- ========== СОЗДАНИЕ КОМПАКТНОГО ХУДА ==========
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "RageDashHUD"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Главный фрейм
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 200, 0, 130)
+MainFrame.Position = UDim2.new(0, 10, 0.5, -65)
+MainFrame.BackgroundColor3 = bgColor
+MainFrame.BackgroundTransparency = 0.2
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+MainFrame.Active = true
+MainFrame.Draggable = true
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 8)
+UICorner.Parent = MainFrame
+
+-- Заголовок
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -10, 0, 20)
+Title.Position = UDim2.new(0, 5, 0, 2)
+Title.BackgroundTransparency = 1
+Title.Text = "⭐ RAGE DASH"
+Title.TextColor3 = purpleColor
+Title.TextScaled = true
+Title.Font = Enum.Font.GothamBold
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = MainFrame
+
+-- Speed
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Size = UDim2.new(0.5, -5, 0, 16)
+SpeedLabel.Position = UDim2.new(0, 5, 0, 22)
+SpeedLabel.BackgroundTransparency = 1
+SpeedLabel.Text = "Spd:0"
+SpeedLabel.TextColor3 = Color3.fromRGB(220, 220, 255)
+SpeedLabel.TextScaled = true
+SpeedLabel.Font = Enum.Font.Gotham
+SpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
+SpeedLabel.Parent = MainFrame
+
+-- Distance
+local DistLabel = Instance.new("TextLabel")
+DistLabel.Size = UDim2.new(0.5, -5, 0, 16)
+DistLabel.Position = UDim2.new(0.5, 0, 0, 22)
+DistLabel.BackgroundTransparency = 1
+DistLabel.Text = "Dst:0"
+DistLabel.TextColor3 = Color3.fromRGB(220, 220, 255)
+DistLabel.TextScaled = true
+DistLabel.Font = Enum.Font.Gotham
+DistLabel.TextXAlignment = Enum.TextXAlignment.Left
+DistLabel.Parent = MainFrame
+
+-- Angle
+local AngleLabel = Instance.new("TextLabel")
+AngleLabel.Size = UDim2.new(1, -10, 0, 16)
+AngleLabel.Position = UDim2.new(0, 5, 0, 38)
+AngleLabel.BackgroundTransparency = 1
+AngleLabel.Text = "Ang:0°"
+AngleLabel.TextColor3 = Color3.fromRGB(220, 220, 255)
+AngleLabel.TextScaled = true
+AngleLabel.Font = Enum.Font.Gotham
+AngleLabel.TextXAlignment = Enum.TextXAlignment.Left
+AngleLabel.Parent = MainFrame
+
+-- Кнопка вкл/выкл
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Size = UDim2.new(0.5, -5, 0, 22)
+ToggleBtn.Position = UDim2.new(0, 5, 0, 56)
+ToggleBtn.BackgroundColor3 = purpleColor
+ToggleBtn.Text = "ON"
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleBtn.TextScaled = true
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Parent = MainFrame
+
+local BtnCorner = Instance.new("UICorner")
+BtnCorner.CornerRadius = UDim.new(0, 4)
+BtnCorner.Parent = ToggleBtn
+
+-- Кнопка настроек (шестерёнка)
+local SettingsBtn = Instance.new("TextButton")
+SettingsBtn.Size = UDim2.new(0.5, -5, 0, 22)
+SettingsBtn.Position = UDim2.new(0.5, 0, 0, 56)
+SettingsBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+SettingsBtn.Text = "⚙️"
+SettingsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SettingsBtn.TextScaled = true
+SettingsBtn.Font = Enum.Font.GothamBold
+SettingsBtn.BorderSizePixel = 0
+SettingsBtn.Parent = MainFrame
+
+local SettingsCorner = Instance.new("UICorner")
+SettingsCorner.CornerRadius = UDim.new(0, 4)
+SettingsCorner.Parent = SettingsBtn
+
+-- Панель настроек (изначально скрыта)
+local SettingsPanel = Instance.new("Frame")
+SettingsPanel.Name = "SettingsPanel"
+SettingsPanel.Size = UDim2.new(1, 0, 0, 60)
+SettingsPanel.Position = UDim2.new(0, 0, 1, 5)
+SettingsPanel.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+SettingsPanel.BackgroundTransparency = 0.1
+SettingsPanel.BorderSizePixel = 0
+SettingsPanel.Visible = false
+SettingsPanel.Parent = MainFrame
+
+local PanelCorner = Instance.new("UICorner")
+PanelCorner.CornerRadius = UDim.new(0, 6)
+PanelCorner.Parent = SettingsPanel
+
+-- Ползунок дальности
+local DistSliderLabel = Instance.new("TextLabel")
+DistSliderLabel.Size = UDim2.new(1, -10, 0, 14)
+DistSliderLabel.Position = UDim2.new(0, 5, 0, 2)
+DistSliderLabel.BackgroundTransparency = 1
+DistSliderLabel.Text = "Dist: 30"
+DistSliderLabel.TextColor3 = purpleColor
+DistSliderLabel.TextScaled = true
+DistSliderLabel.Font = Enum.Font.Gotham
+DistSliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+DistSliderLabel.Parent = SettingsPanel
+
+local DistSliderBg = Instance.new("Frame")
+DistSliderBg.Size = UDim2.new(1, -10, 0, 8)
+DistSliderBg.Position = UDim2.new(0, 5, 0, 18)
+DistSliderBg.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+DistSliderBg.BorderSizePixel = 0
+DistSliderBg.Parent = SettingsPanel
+
+local DistSliderBgCorner = Instance.new("UICorner")
+DistSliderBgCorner.CornerRadius = UDim.new(1, 0)
+DistSliderBgCorner.Parent = DistSliderBg
+
+local DistSliderBtn = Instance.new("Frame")
+DistSliderBtn.Size = UDim2.new(0, 12, 0, 12)
+DistSliderBtn.Position = UDim2.new((dashDistance - 10) / 90, -6, 0.5, -6)
+DistSliderBtn.BackgroundColor3 = purpleColor
+DistSliderBtn.BorderSizePixel = 0
+DistSliderBtn.Parent = DistSliderBg
+
+local DistSliderBtnCorner = Instance.new("UICorner")
+DistSliderBtnCorner.CornerRadius = UDim.new(1, 0)
+DistSliderBtnCorner.Parent = DistSliderBtn
+
+-- Ползунок скорости
+local SpeedSliderLabel = Instance.new("TextLabel")
+SpeedSliderLabel.Size = UDim2.new(1, -10, 0, 14)
+SpeedSliderLabel.Position = UDim2.new(0, 5, 0, 30)
+SpeedSliderLabel.BackgroundTransparency = 1
+SpeedSliderLabel.Text = "Speed: 20 mph"
+SpeedSliderLabel.TextColor3 = purpleColor
+SpeedSliderLabel.TextScaled = true
+SpeedSliderLabel.Font = Enum.Font.Gotham
+SpeedSliderLabel.TextXAlignment = Enum.TextXAlignment.Left
+SpeedSliderLabel.Parent = SettingsPanel
+
+local SpeedSliderBg = Instance.new("Frame")
+SpeedSliderBg.Size = UDim2.new(1, -10, 0, 8)
+SpeedSliderBg.Position = UDim2.new(0, 5, 0, 46)
+SpeedSliderBg.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+SpeedSliderBg.BorderSizePixel = 0
+SpeedSliderBg.Parent = SettingsPanel
+
+local SpeedSliderBgCorner = Instance.new("UICorner")
+SpeedSliderBgCorner.CornerRadius = UDim.new(1, 0)
+SpeedSliderBgCorner.Parent = SpeedSliderBg
+
+local SpeedSliderBtn = Instance.new("Frame")
+SpeedSliderBtn.Size = UDim2.new(0, 12, 0, 12)
+SpeedSliderBtn.Position = UDim2.new((dashSpeed - 10) / 90, -6, 0.5, -6) -- диапазон 10-100 mph
+SpeedSliderBtn.BackgroundColor3 = purpleColor
+SpeedSliderBtn.BorderSizePixel = 0
+SpeedSliderBtn.Parent = SpeedSliderBg
+
+local SpeedSliderBtnCorner = Instance.new("UICorner")
+SpeedSliderBtnCorner.CornerRadius = UDim.new(1, 0)
+SpeedSliderBtnCorner.Parent = SpeedSliderBtn
+
+-- ========== ЛОГИКА ПОЛЗУНКОВ ==========
+local draggingDist = false
+DistSliderBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingDist = true
+    end
+end)
+
+local draggingSpeed = false
+SpeedSliderBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingSpeed = true
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingDist = false
+        draggingSpeed = false
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        if draggingDist then
+            local mousePos = UserInputService:GetMouseLocation()
+            local sliderPos = DistSliderBg.AbsolutePosition
+            local sliderSize = DistSliderBg.AbsoluteSize.X
+            local relativeX = math.clamp(mousePos.X - sliderPos.X, 0, sliderSize)
+            local newDist = 10 + (relativeX / sliderSize) * 90
+            dashDistance = math.floor(newDist)
+            DistSliderBtn.Position = UDim2.new(relativeX / sliderSize, -6, 0.5, -6)
+            DistSliderLabel.Text = "Dist: " .. dashDistance
+        elseif draggingSpeed then
+            local mousePos = UserInputService:GetMouseLocation()
+            local sliderPos = SpeedSliderBg.AbsolutePosition
+            local sliderSize = SpeedSliderBg.AbsoluteSize.X
+            local relativeX = math.clamp(mousePos.X - sliderPos.X, 0, sliderSize)
+            local newSpeed = 10 + (relativeX / sliderSize) * 90
+            dashSpeed = math.floor(newSpeed)
+            SpeedSliderBtn.Position = UDim2.new(relativeX / sliderSize, -6, 0.5, -6)
+            SpeedSliderLabel.Text = "Speed: " .. dashSpeed .. " mph"
+        end
+    end
+end)
+
+-- Кнопка настроек (показать/скрыть панель)
+SettingsBtn.MouseButton1Click:Connect(function()
+    settingsExpanded = not settingsExpanded
+    SettingsPanel.Visible = settingsExpanded
+    if settingsExpanded then
+        MainFrame.Size = UDim2.new(0, 200, 0, 195)
+    else
+        MainFrame.Size = UDim2.new(0, 200, 0, 130)
+    end
+end)
+
+-- Кнопка вкл/выкл даша
+local function updateToggleButton()
+    if dashEnabled then
+        ToggleBtn.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+        ToggleBtn.Text = "OFF"
+    else
+        ToggleBtn.BackgroundColor3 = purpleColor
+        ToggleBtn.Text = "ON"
+    end
+end
+
+ToggleBtn.MouseButton1Click:Connect(function()
+    dashEnabled = not dashEnabled
+    updateToggleButton()
+    if dashEnabled then
+        lastPosition = nil
+        dashSpeedCurrent = 0
+        dashStartTime = nil
+        dashStartPos = nil
+    end
+end)
+
+-- ========== ФУНКЦИИ ДЛЯ ДАША ==========
+local function getCameraAngle()
+    local lookVector = Camera.CFrame.LookVector
+    local angle = math.asin(lookVector.Y) * (180 / math.pi)
+    return math.floor(angle * 10) / 10
+end
+
+-- Основной цикл обновления худа
+RunService.Heartbeat:Connect(function()
+    if dashEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and not isDashing then
+        local root = LocalPlayer.Character.HumanoidRootPart
+        local currentPos = root.Position
+        
+        if lastPosition then
+            local distance = (currentPos - lastPosition).Magnitude
+            local speedMph = (distance / 0.1) * (0.28 / 0.447)
+            dashSpeedCurrent = math.floor(speedMph * 10) / 10
+            
+            if dashStartTime then
+                local elapsed = tick() - dashStartTime
+                if elapsed > 0.1 then
+                    local totalDist = (currentPos - dashStartPos).Magnitude
+                    DistLabel.Text = string.format("Dst:%.0f", totalDist)
+                end
+            end
+            
+            SpeedLabel.Text = string.format("Spd:%.0f", dashSpeedCurrent)
+        end
+        
+        lastPosition = currentPos
+        AngleLabel.Text = "Ang:" .. getCameraAngle() .. "°"
+    else
+        if not isDashing then
+            SpeedLabel.Text = "Spd:0"
+        end
+        if not dashStartTime then
+            DistLabel.Text = "Dst:0"
+        end
+    end
+end)
+
+-- Функция даша
+local function performDash()
+    if not dashEnabled or isDashing then return end
+    if not LocalPlayer.Character then return end
+    
+    local char = LocalPlayer.Character
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    
+    if not humanoid or not root or humanoid.Health <= 0 then return end
+    
+    isDashing = true
+    dashStartTime = tick()
+    dashStartPos = root.Position
+    
+    -- Направление даша (полное, включая вертикаль)
+    local dashDir = Camera.CFrame.LookVector * dashDistance
+    local targetPos = root.Position + dashDir
+    local startPos = root.Position
+    local startTime = tick()
+    local dashDuration = dashDistance / mphToStudsPerSecond(dashSpeed)
+    
+    -- Стартовая звезда и взрыв
+    local startStar = createStar(startPos, 2, purpleColor, true)
+    createStarBurst(startPos, 15)
+    
+    -- Плавное движение
+    local connection
+    connection = RunService.Heartbeat:Connect(function()
+        local elapsed = tick() - startTime
+        local alpha = math.min(elapsed / dashDuration, 1)
+        alpha = 1 - math.pow(1 - alpha, 3) -- cubic ease out
+        
+        local newPos = startPos:Lerp(targetPos, alpha)
+        root.CFrame = CFrame.new(newPos)
+        
+        -- Звёзды во время движения
+        if alpha < 1 and math.random(1, 2) == 1 then
+            createStar(newPos + Vector3.new(math.random(-3,3), math.random(-3,3), math.random(-3,3)), 0.4, purpleColor, false)
+            createStarBurst(newPos, 3)
+        end
+        
+        if alpha >= 1 then
+            connection:Disconnect()
+            isDashing = false
+            dashStartTime = nil
+        end
+    end)
+    
+    -- Финальный взрыв звёзд
+    task.wait(dashDuration)
+    local finalStar = createStar(targetPos, 3, Color3.fromRGB(200, 0, 255), true)
+    createStarBurst(targetPos, 30)
+    
+    -- Анимация финальной звезды
+    local tween = TweenService:Create(finalStar, TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Transparency = 1,
+        Size = Vector3.new(0.1, 0.1, 0.1)
+    })
+    tween:Play()
+end
+
+-- Обработка нажатий клавиш
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    
+    if (input.KeyCode == Enum.KeyCode.Z or input.KeyCode == Enum.KeyCode.LeftShift) and dashEnabled then
+        performDash()
+    end
+    
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        hudVisible = not hudVisible
+        MainFrame.Visible = hudVisible
+        if SettingsPanel.Visible then
+            SettingsPanel.Visible = false
+            settingsExpanded = false
+            MainFrame.Size = UDim2.new(0, 200, 0, 130)
+        end
+    end
+end)
+
+-- Уведомление о загрузке
+local notif = Instance.new("Frame")
+notif.Size = UDim2.new(0, 140, 0, 30)
+notif.Position = UDim2.new(0.5, -70, 0, 20)
+notif.BackgroundColor3 = purpleColor
+notif.BackgroundTransparency = 0.2
+notif.Parent = ScreenGui
+
+local notifCorner = Instance.new("UICorner")
+notifCorner.CornerRadius = UDim.new(0, 6)
+notifCorner.Parent = notif
+
+local notifText = Instance.new("TextLabel")
+notifText.Size = UDim2.new(1, 0, 1, 0)
+notifText.BackgroundTransparency = 1
+notifText.Text = "⭐ RAGE READY"
+notifText.TextColor3 = Color3.fromRGB(255,255,255)
+notifText.TextScaled = true
+notifText.Font = Enum.Font.GothamBold
+notifText.Parent = notif
+
+task.wait(2)
+notif:Destroy()
